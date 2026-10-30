@@ -33,8 +33,8 @@ var f, err = os.OpenFile("debug.txt", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
 var startTime time.Time
 
 func annotate(id int, desc, details string) {
-	server := fmt.Sprintf("Server %v", id)
-	tester.Annotate(server, fmt.Sprintf("%v: %v", time.Since(startTime).Round(time.Second), desc), details)
+	// server := fmt.Sprintf("Server %v", id)
+	// tester.Annotate(server, fmt.Sprintf("%v: %v", time.Since(startTime).Round(time.Second), desc), details)
 	// if err != nil {
 	// 	log.Panic(err)
 	// }
@@ -221,12 +221,11 @@ func (rf *Raft) AppendEntry(args *AppendEntryArgs, reply *AppendEntryReply) {
 	rf.mu.Lock()
 	NoPrintf("%v Appendentry time to acquire lock: %v\n", myid, time.Since(s))
 	defer rf.mu.Unlock()
-	defer rf.persist(nil)
 	defer func() { NoPrintf("%v AppendEntry time without persist: %v\n", myid, time.Since(s)) }()
 
 	if len(args.Logs) > 0 {
-		// original := slices.Clone(rf.logs)
-		original := "temp placeholder"
+		original := slices.Clone(rf.logs)
+		// original := "temp placeholder"
 		annotate(rf.me, fmt.Sprintf("AppendEntry from %v", args.LeaderId), fmt.Sprintf("Id: %v, Received term: %v. My term: %v", args.Id, args.Term, rf.currentTerm))
 		defer func() {
 			annotate(rf.me, "AppendEntry permutations", fmt.Sprintf("From: %v\nAdded: %v\nFinal: %v\n     Reply success: %v, term: %v, xloglen: %v, xindex: %v, xterm: %v", original, args.Logs, rf.logs, reply.Success, reply.Term, reply.XLogLen, reply.XIndex, reply.XTerm))
@@ -253,7 +252,10 @@ func (rf *Raft) AppendEntry(args *AppendEntryArgs, reply *AppendEntryReply) {
 
 	// Nothing to append, its a heartbeat message
 	if len(args.Logs) == 0 {
-		rf.commitUntilIndex = max(args.LeaderCommit, rf.commitUntilIndex)
+		if args.LeaderCommit > rf.commitUntilIndex {
+			rf.commitUntilIndex = args.LeaderCommit
+			rf.persist(nil)
+		}
 		reply.Success = true
 		return
 	}
@@ -305,6 +307,7 @@ func (rf *Raft) AppendEntry(args *AppendEntryArgs, reply *AppendEntryReply) {
 	// }
 	reply.Success = true
 	rf.commitUntilIndex = max(args.LeaderCommit, rf.commitUntilIndex)
+	rf.persist(nil)
 }
 
 // return currentTerm and whether this server
@@ -382,7 +385,6 @@ func (rf *Raft) readPersist(raftState []byte, snapshot []byte) {
 	var currentTerm int
 	var votedFor int
 	var snapshotInfo SnapshotInfo
-	var committedIndex int
 	var commitUntilIndex int
 
 	var tmpStartTime time.Time
@@ -393,7 +395,6 @@ func (rf *Raft) readPersist(raftState []byte, snapshot []byte) {
 		d.Decode(&votedFor) != nil ||
 		d.Decode(&logs) != nil ||
 		d.Decode(&snapshotInfo) != nil ||
-		d.Decode(&committedIndex) != nil ||
 		d.Decode(&commitUntilIndex) != nil {
 		log.Panicf("Failed to decode")
 	} else {
@@ -401,13 +402,9 @@ func (rf *Raft) readPersist(raftState []byte, snapshot []byte) {
 		rf.votedFor = votedFor
 		rf.logs = logs
 		rf.snapshotInfo = snapshotInfo
-		if committedIndex < snapshotInfo.LastIncludedIndex {
-			log.Panicf("persist: committedIndex (%v) < snapshotInfo.LastIncludedIndex (%v)", rf.committedIndex, rf.snapshotInfo.LastIncludedIndex)
-		}
 		rf.committedIndex = rf.snapshotInfo.LastIncludedIndex
 		if commitUntilIndex < rf.committedIndex {
 			log.Panicf("persist: commitUntilIndex (%v) < snapshotInfo.LastIncludedIndex (%v)", rf.committedIndex, rf.snapshotInfo.LastIncludedIndex)
-
 		}
 		rf.commitUntilIndex = commitUntilIndex
 	}
@@ -847,7 +844,6 @@ func (rf *Raft) InstallSnapshot(args *InstallSnapshotArgs, reply *InstallSnapsho
 	go func() {
 		rf.applyCh <- msg
 	}()
-
 	annotate(rf.me, fmt.Sprintf("Installed snapshot from %v", args.LeaderId), fmt.Sprintf("snapshotInfo lastIndex: %v, lastTerm: %v, my logs: %v", rf.snapshotInfo.LastIncludedIndex, rf.snapshotInfo.LastIncludedTerm, rf.logs))
 
 	//deferred rf.mu.unlock unlocks here
@@ -994,10 +990,11 @@ MainLoop:
 		}
 
 		if continuedloop {
-			fmt.Printf("Continued mainloop but still here?\n")
+			NoPrintf("Continued mainloop but still here?\n")
 		}
 		if snapshotsent {
-			log.Panicf("Snapshot sent but still trying to send appendentry\n")
+			rf.mu.Unlock()
+			continue MainLoop
 		}
 		// Prepare args and reply objects
 		curLen := rf.getLogLen()
@@ -1142,13 +1139,14 @@ MainLoop:
 			// If 5 peers, gives 2. if 6 peers, gives 3, and so on
 			majority := int(math.Ceil(float64(len(rf.peers)-1) / 2))
 			newCommitIndex := copy[majority]
+			annotate(rf.me, "commitindex updates?", fmt.Sprintf("MatchIndex: %v, majority: %v", copy, majority))
 			if curLen-1 <= rf.commitUntilIndex {
 
 			} else if rf.logs[rf.index(curLen-1)].Term == rf.currentTerm {
 				rf.commitUntilIndex = max(rf.commitUntilIndex, newCommitIndex)
+				rf.persist(nil)
 			}
 		}
-		rf.persist(nil)
 		rf.mu.Unlock()
 	}
 }
@@ -1195,8 +1193,6 @@ func (rf *Raft) committer() {
 			rf.mu.Lock()
 			annotate(rf.me, fmt.Sprintf("Committing {index: %v value: %v}", entry.Index, entry.Entry), fmt.Sprintf("rf.index(prevCommitIndex+1): %v, prevCommitIndex: %v, logs: %v", rf.index(rf.committedIndex+1), rf.committedIndex, rf.logs))
 			// startCommitTime = time.Now()
-			rf.persist(nil)
-
 			// InstallSnapshot has committed above the current batch being commieted here
 
 			if rf.committedIndex >= commitUntilIndex {
