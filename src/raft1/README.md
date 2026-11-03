@@ -1,4 +1,4 @@
-<img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/30f6e4d1-d08b-4f5d-bb69-aa6f869c7962" /># Raft Consensus Algorithm
+# Raft Consensus Algorithm
 
 Implementation of the Raft Consensus Algorithm. [Original paper](https://pdos.csail.mit.edu/6.824/papers/raft-extended.pdf)
 
@@ -28,7 +28,7 @@ This means that the user Jashan has a bank balance of $85.8.
 <img width="925" height="612" alt="image" src="https://github.com/user-attachments/assets/2438504e-7ad2-48f2-a6e2-18a39841fe66" />
 
 4. Now the user has only deducted $10 from their bank balance but have received $20 in total.
-<img width="905" height="585" alt="image" src="https://github.com/user-attachments/assets/22f0c712-52a8-403c-8aa4-71df3616a218" />
+<img width="1280" height="720" alt="no-consensus" src="https://github.com/user-attachments/assets/47ea61f3-dcb1-41ff-bd77-a27c8840a792" />
 
 
 ## Solution
