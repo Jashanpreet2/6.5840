@@ -1,38 +1,37 @@
-# Raft Consensus Algorithm
+# Raft
 
-Implementation of the Raft Consensus Algorithm. [Original paper](https://pdos.csail.mit.edu/6.824/papers/raft-extended.pdf)
+An implementation of the Raft consensus algorithm in Go, based on the [Raft paper](https://pdos.csail.mit.edu/6.824/papers/raft-extended.pdf). It was built for the labs in MIT's distributed systems course, [6.5840](https://pdos.csail.mit.edu/6.824/).
 
-## Problem Statement
+## The problem
 
-Consensus is a difficult problem in distributed systems. Assume you operate a bank and have two servers called S1 and S2, which hold a KV store that contains the bank balance of users.
+Say a bank keeps balances on two servers, S1 and S2, and you have $85.80. You spend $10 through S1. Before S1 tells S2 about it, you spend another $10 through S2, which still thinks you have $85.80. Both servers now say $75.80. You spent $20 but only lost $10.
 
-```json
-{
-  "Jashan": 85.8
-}
-```
+Raft fixes this by making the servers agree on one ordered list of changes, called the log. A change only counts once most of the servers have it. The group keeps working as long as more than half of the servers are up and can reach each other.
 
-This means that the user Jashan has a bank balance of $85.8.
+## How it works
 
-1. When making a purchase of $10, the user would make a request to server S1. S1 would check that the bank balance has at least $10 available and approve the purchase.
+**Leader election.** One server is the leader and handles all new changes. It sends a heartbeat to the others every 100 ms. If a server hears nothing for 240 to 440 ms, it asks the others for votes. It needs votes from a majority to become leader. The wait is random so that servers rarely start elections at the same time.
 
-<img width="892" height="690" alt="image" src="https://github.com/user-attachments/assets/340e4532-9462-48e2-bdeb-537d3033de28" />
+**Log replication.** The leader adds each change to its own log and sends it to the others. If a follower's log doesn't match, it replies with where the mismatch starts, so the leader can skip back in one step instead of going entry by entry.
 
+**Committing.** Once a majority has an entry from the leader's current term, that entry and everything before it is committed. Each server then passes committed entries, in order, to the program using Raft.
 
-2. But if S1 approves the request before communicating with S2 first, S2 would lag behind. S1 updates the bank balance to $75.8 while S2 still has the balance $85.8.
+**Crash recovery.** Each server saves its term, vote and log, and loads them when it restarts.
 
-<img width="995" height="330" alt="image" src="https://github.com/user-attachments/assets/f501ef93-9b0b-4f0f-8790-fc2c70eeadce" />
+**Snapshots.** The log would grow forever, so the program using Raft can save its state as a snapshot and Raft drops the entries it covers. If a follower is so far behind that the leader has already dropped what it needs, the leader sends the snapshot instead.
 
-3. During this brief period of time, the user could make a request to S2 and make another purchase of $10. S2 would then update the bank balance to $75.8. The user has now made purchases worth $20, but only $10 was deducted from their bank balance.
+## Code
 
-<img width="925" height="612" alt="image" src="https://github.com/user-attachments/assets/2438504e-7ad2-48f2-a6e2-18a39841fe66" />
+All of my code is in `raft.go`. The other Go files here are the course's test code and helpers.
 
-4. Now the user has only deducted $10 from their bank balance but have received $20 in total.
-<img width="1280" height="720" alt="no-consensus" src="https://github.com/user-attachments/assets/47ea61f3-dcb1-41ff-bd77-a27c8840a792" />
+| Function | What it does |
+| --- | --- |
+| `Make` | Starts a server and its background goroutines |
+| `Start` | Adds a new change, if this server is the leader |
+| `ticker`, `startElection` | Notice a missing leader and run an election |
+| `heartbeats` | Sends the leader's heartbeats |
+| `syncer` | Keeps one follower's log up to date. The leader has one running per follower |
+| `committer` | Passes committed entries to the program using Raft |
+| `RequestVote`, `AppendEntry`, `InstallSnapshot` | Handle messages from other servers |
+| `Snapshot` | Drops log entries covered by a snapshot |
 
-
-## Solution
-
-This problem could be solved in several ways, and Raft is one of them. Raft is a consensus algorithm that allows us to build strongly consistent systems.
-
-Strong consistency comes with a communication overhead and is not the best choice for all systems, but it's useful when it's required, such as in a banking system.
